@@ -1,0 +1,266 @@
+{
+  "workflow_info": {
+    "name": "Video Stylization with AnimateDiff + LoRA",
+    "description": "Complete workflow for consistent video stylization",
+    "requirements": [
+      "ComfyUI",
+      "ComfyUI-AnimateDiff-Evolved",
+      "ComfyUI-VideoHelperSuite",
+      "SD 1.5 base model",
+      "AnimateDiff motion module v2",
+      "Custom style LoRA (optional)"
+    ]
+  },
+  
+  "nodes": {
+    "1": {
+      "type": "LoadVideo",
+      "inputs": {
+        "video_path": "input.mp4",
+        "force_rate": 24,
+        "force_size": "Disabled",
+        "custom_width": 512,
+        "custom_height": 512,
+        "frame_load_cap": 0,
+        "skip_first_frames": 0
+      },
+      "outputs": ["IMAGE", "frame_count", "fps"]
+    },
+    
+    "2": {
+      "type": "VHS_VideoCombine",
+      "note": "Final video assembly with audio",
+      "inputs": {
+        "images": ["18", 0],
+        "frame_rate": 24,
+        "loop_count": 0,
+        "filename_prefix": "stylized_",
+        "format": "video/h264-mp4",
+        "save_output": true,
+        "audio": "input.mp4"
+      }
+    },
+    
+    "3": {
+      "type": "CheckpointLoaderSimple",
+      "inputs": {
+        "ckpt_name": "v1-5-pruned-emaonly.safetensors"
+      },
+      "outputs": ["MODEL", "CLIP", "VAE"]
+    },
+    
+    "4": {
+      "type": "AnimateDiffLoaderGen2",
+      "note": "Load AnimateDiff motion module",
+      "inputs": {
+        "model_name": "mm_sd_v15_v2.ckpt",
+        "beta_schedule": "sqrt_linear",
+        "model": ["3", 0]
+      },
+      "outputs": ["MODEL"]
+    },
+    
+    "5": {
+      "type": "LoraLoader",
+      "note": "Load custom style LoRA",
+      "inputs": {
+        "lora_name": "ghibli_style.safetensors",
+        "strength_model": 0.85,
+        "strength_clip": 0.85,
+        "model": ["4", 0],
+        "clip": ["3", 1]
+      },
+      "outputs": ["MODEL", "CLIP"]
+    },
+    
+    "6": {
+      "type": "CLIPTextEncode",
+      "note": "Positive prompt",
+      "inputs": {
+        "text": "illustrated cartoon style, Halloween theme, warm orange and teal colors, clean vector art, friendly characters, smooth shading, professional animation, masterpiece, best quality",
+        "clip": ["5", 1]
+      },
+      "outputs": ["CONDITIONING"]
+    },
+    
+    "7": {
+      "type": "CLIPTextEncode",
+      "note": "Negative prompt",
+      "inputs": {
+        "text": "realistic photo, blurry, low quality, watermark, text, ugly, distorted, deformed, bad anatomy, worst quality",
+        "clip": ["5", 1]
+      },
+      "outputs": ["CONDITIONING"]
+    },
+    
+    "8": {
+      "type": "VAEEncode",
+      "note": "Encode video frames to latent space",
+      "inputs": {
+        "pixels": ["1", 0],
+        "vae": ["3", 2]
+      },
+      "outputs": ["LATENT"]
+    },
+    
+    "9": {
+      "type": "AnimateDiffUniformContextOptions",
+      "note": "Context settings for temporal consistency",
+      "inputs": {
+        "context_length": 16,
+        "context_stride": 1,
+        "context_overlap": 4,
+        "closed_loop": false
+      },
+      "outputs": ["CONTEXT_OPTIONS"]
+    },
+    
+    "10": {
+      "type": "KSamplerAdvanced",
+      "note": "Main sampling with AnimateDiff",
+      "inputs": {
+        "add_noise": "enable",
+        "noise_seed": 42,
+        "steps": 20,
+        "cfg": 7.5,
+        "sampler_name": "euler_ancestral",
+        "scheduler": "karras",
+        "start_at_step": 0,
+        "end_at_step": 10000,
+        "return_with_leftover_noise": "disable",
+        "model": ["5", 0],
+        "positive": ["6", 0],
+        "negative": ["7", 0],
+        "latent_image": ["8", 0]
+      },
+      "outputs": ["LATENT"]
+    },
+    
+    "11": {
+      "type": "VAEDecode",
+      "note": "Decode latents back to images",
+      "inputs": {
+        "samples": ["10", 0],
+        "vae": ["3", 2]
+      },
+      "outputs": ["IMAGE"]
+    },
+    
+    "12": {
+      "type": "ImageScale",
+      "note": "Upscale if needed",
+      "inputs": {
+        "upscale_method": "lanczos",
+        "width": 1024,
+        "height": 1024,
+        "crop": "disabled",
+        "image": ["11", 0]
+      },
+      "outputs": ["IMAGE"]
+    },
+    
+    "13": {
+      "type": "ImageSharpen",
+      "note": "Post-processing sharpening",
+      "inputs": {
+        "sharpen_radius": 1,
+        "sigma": 1.0,
+        "alpha": 1.0,
+        "image": ["12", 0]
+      },
+      "outputs": ["IMAGE"]
+    },
+    
+    "14": {
+      "type": "ColorCorrect",
+      "note": "Optional color adjustment",
+      "inputs": {
+        "temperature": 0,
+        "hue": 0,
+        "brightness": 0,
+        "contrast": 1.1,
+        "saturation": 1.2,
+        "gamma": 1.0,
+        "image": ["13", 0]
+      },
+      "outputs": ["IMAGE"]
+    },
+    
+    "15": {
+      "type": "SceneChangeDetector",
+      "note": "Detect scene boundaries",
+      "inputs": {
+        "threshold": 0.3,
+        "images": ["1", 0]
+      },
+      "outputs": ["SCENE_INDICES"]
+    },
+    
+    "16": {
+      "type": "BatchManager",
+      "note": "Split processing by scene",
+      "inputs": {
+        "batch_size": 16,
+        "overlap": 4,
+        "images": ["1", 0],
+        "scene_indices": ["15", 0]
+      },
+      "outputs": ["BATCHES"]
+    },
+    
+    "17": {
+      "type": "AnimateDiffCombine",
+      "note": "Combine processed scenes",
+      "inputs": {
+        "frame_rate": 24,
+        "loop_count": 0,
+        "save_image": false,
+        "images": ["14", 0]
+      },
+      "outputs": ["IMAGE"]
+    },
+    
+    "18": {
+      "type": "PreviewImage",
+      "note": "Preview before final export",
+      "inputs": {
+        "images": ["17", 0]
+      }
+    }
+  },
+  
+  "workflow_notes": {
+    "installation": [
+      "Install ComfyUI: git clone https://github.com/comfyanonymous/ComfyUI",
+      "Install AnimateDiff: cd custom_nodes && git clone https://github.com/Kosinkadink/ComfyUI-AnimateDiff-Evolved",
+      "Install VideoHelper: cd custom_nodes && git clone https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite",
+      "Download models to ComfyUI/models/checkpoints/",
+      "Download AnimateDiff modules to ComfyUI/custom_nodes/ComfyUI-AnimateDiff-Evolved/models/",
+      "Place LoRAs in ComfyUI/models/loras/"
+    ],
+    
+    "usage": [
+      "Load this workflow in ComfyUI",
+      "Place input video in ComfyUI/input/",
+      "Adjust style prompt in node 6",
+      "Set LoRA strength in node 5 (0.5-1.0)",
+      "Run Queue Prompt",
+      "Output saves to ComfyUI/output/"
+    ],
+    
+    "optimization_tips": [
+      "Use context_length=16 for good motion consistency",
+      "Increase context_overlap for smoother transitions",
+      "Lower steps to 15-20 for faster processing",
+      "Use batch processing for long videos",
+      "Enable VAE tiling for high-res outputs"
+    ],
+    
+    "model_recommendations": [
+      "Base: SD 1.5 or Deliberate v2",
+      "Motion: AnimateDiff v2 or v3",
+      "Style LoRAs: Ghibli, Disney, Pixar, Comic Book",
+      "Upscaler: R-ESRGAN 4x+ or 4x-AnimeSharp"
+    ]
+  }
+}

@@ -1,0 +1,425 @@
+# 🎨 LoRA Training Guide for Video Stylization
+
+Complete guide to training custom style LoRAs for consistent video stylization.
+
+---
+
+## 📋 Overview
+
+LoRA (Low-Rank Adaptation) allows you to fine-tune Stable Diffusion models with minimal resources to capture specific artistic styles, characters, or visual aesthetics.
+
+**Benefits:**
+- Small file size (5-200 MB vs 2-7 GB for full models)
+- Fast training (1-4 hours on consumer GPU)
+- Stackable (combine multiple LoRAs)
+- Minimal overfitting risk
+
+---
+
+## 🛠️ Setup
+
+### Option 1: Kohya_ss GUI (Recommended for Beginners)
+
+```bash
+# Install Kohya_ss
+git clone https://github.com/bmaltais/kohya_ss.git
+cd kohya_ss
+python -m venv venv
+source venv/bin/activate  # Windows: venv\Scripts\activate
+pip install -r requirements.txt
+
+# Launch GUI
+python kohya_gui.py
+```
+
+### Option 2: Kohya Scripts (Advanced)
+
+```bash
+git clone https://github.com/kohya-ss/sd-scripts.git
+cd sd-scripts
+pip install -r requirements.txt
+accelerate config  # Configure multi-GPU if available
+```
+
+---
+
+## 📸 Dataset Preparation
+
+### 1. Collect Images
+
+**For the Halloween/illustrated style in your reference:**
+- **Quantity:** 20-100 images minimum
+- **Quality:** High-resolution (512px+ on shortest side)
+- **Consistency:** Similar artistic style across all images
+- **Diversity:** Varied subjects within the style
+
+**Sources:**
+- Movie/animation stills
+- Concept art books
+- Digital art portfolios
+- Stock illustration sites
+
+### 2. Image Requirements
+
+```
+dataset/
+├── 10_illustrated_halloween_style/
+│   ├── image_001.png
+│   ├── image_002.png
+│   └── ...
+└── logs/
+```
+
+**Folder naming:** `<repeat_count>_<token>_<class>`
+- `repeat_count`: How many times to repeat each image (5-20)
+- `token`: Unique identifier for your style
+- `class`: General category (e.g., "style", "character")
+
+### 3. Captioning (Optional but Recommended)
+
+**Auto-caption with BLIP:**
+```bash
+python finetune/make_captions.py \
+  --batch_size 4 \
+  --num_beams 1 \
+  --caption_extension ".txt" \
+  dataset/10_illustrated_halloween_style
+```
+
+**Manual refinement:**
+Edit `.txt` files to emphasize style elements:
+```
+illustrated cartoon style, warm colors, clean lines, 
+friendly character, Halloween theme, digital art
+```
+
+---
+
+## ⚙️ Training Configuration
+
+### Basic Training Settings
+
+```toml
+[model_arguments]
+pretrained_model_name_or_path = "runwayml/stable-diffusion-v1-5"
+v2 = false
+v_parameterization = false
+
+[training_arguments]
+output_dir = "./output"
+output_name = "halloween_style_v1"
+save_model_as = "safetensors"
+
+# Training duration
+max_train_steps = 1500
+# OR use epochs
+max_train_epochs = 10
+
+# Batch settings
+train_batch_size = 1
+gradient_accumulation_steps = 1
+
+# Learning rate
+learning_rate = 1e-4
+lr_scheduler = "cosine"
+lr_warmup_steps = 100
+
+# LoRA settings
+network_module = "networks.lora"
+network_dim = 32          # Rank: 4-128 (higher = more detail, slower)
+network_alpha = 16        # Usually dim/2
+
+# Resolution
+resolution = "512,512"    # Match your training images
+
+# Optimization
+mixed_precision = "fp16"
+xformers = true
+gradient_checkpointing = true
+
+# Saving
+save_every_n_epochs = 2
+save_precision = "fp16"
+
+[dataset_arguments]
+train_data_dir = "./dataset"
+caption_extension = ".txt"
+shuffle_caption = true
+keep_tokens = 1           # Keep first token (your style identifier)
+```
+
+### Advanced Options
+
+**For better quality:**
+```toml
+network_dim = 64
+network_alpha = 32
+max_train_steps = 2500
+learning_rate = 5e-5
+```
+
+**For faster training:**
+```toml
+network_dim = 16
+network_alpha = 8
+max_train_steps = 1000
+learning_rate = 1e-4
+```
+
+---
+
+## 🚀 Training Process
+
+### Using Kohya GUI
+
+1. Open `kohya_gui.py`
+2. Navigate to **LoRA** tab
+3. Fill in settings:
+   - Base model: SD 1.5
+   - Dataset folder: Your prepared dataset
+   - Output folder: `./output`
+   - Network Rank: 32
+   - Network Alpha: 16
+   - Steps: 1500
+4. Click **Train**
+
+### Using Command Line
+
+```bash
+accelerate launch --num_cpu_threads_per_process 1 train_network.py \
+  --pretrained_model_name_or_path="runwayml/stable-diffusion-v1-5" \
+  --train_data_dir="./dataset" \
+  --output_dir="./output" \
+  --output_name="halloween_style_v1" \
+  --save_model_as=safetensors \
+  --prior_loss_weight=1.0 \
+  --max_train_steps=1500 \
+  --learning_rate=1e-4 \
+  --optimizer_type="AdamW8bit" \
+  --xformers \
+  --mixed_precision="fp16" \
+  --cache_latents \
+  --gradient_checkpointing \
+  --save_every_n_epochs=2 \
+  --network_module=networks.lora \
+  --network_dim=32 \
+  --network_alpha=16
+```
+
+**Training time estimates:**
+- RTX 3090: ~2 hours for 1500 steps
+- RTX 4090: ~1 hour for 1500 steps
+- A100: ~45 minutes for 1500 steps
+
+---
+
+## 🧪 Testing Your LoRA
+
+### Quick Test Script
+
+```python
+from diffusers import StableDiffusionPipeline
+import torch
+
+# Load base model
+pipe = StableDiffusionPipeline.from_pretrained(
+    "runwayml/stable-diffusion-v1-5",
+    torch_dtype=torch.float16
+).to("cuda")
+
+# Load your LoRA
+pipe.load_lora_weights("./output/halloween_style_v1.safetensors")
+
+# Test generation
+prompt = "illustrated_halloween_style a friendly witch in a forest"
+image = pipe(prompt, num_inference_steps=30).images[0]
+image.save("test.png")
+```
+
+### Evaluate Quality
+
+**Good signs:**
+- Consistent style across different prompts
+- Maintains general SD quality
+- Responds well to prompt changes
+- No artifacts or distortions
+
+**Bad signs:**
+- Over-fitted (reproduces training images exactly)
+- Under-fitted (no style change)
+- Artifacts, color shifts, or distortions
+- Poor composition
+
+### Adjustment Tips
+
+**If overfitted:**
+- Reduce `network_dim` to 16-24
+- Reduce training steps by 20-30%
+- Lower learning rate to 5e-5
+
+**If underfitted:**
+- Increase `network_dim` to 48-64
+- Add more training steps
+- Increase `network_alpha`
+
+---
+
+## 🎯 Optimization for Video
+
+### Temporal Consistency Settings
+
+When training for video use:
+
+```toml
+# Add noise offset for better dark/light handling
+noise_offset = 0.05
+
+# Enable better text understanding
+clip_skip = 2
+
+# Multi-resolution training
+enable_bucket = true
+min_bucket_reso = 512
+max_bucket_reso = 768
+```
+
+### Test with AnimateDiff
+
+```python
+# After training, test temporal consistency
+from diffusers import AnimateDiffPipeline
+
+pipe = AnimateDiffPipeline.from_pretrained(
+    "guoyww/animatediff-motion-adapter-v1-5-2"
+)
+pipe.load_lora_weights("./output/halloween_style_v1.safetensors")
+
+video = pipe(
+    "illustrated_halloween_style children trick-or-treating",
+    num_frames=16,
+    num_inference_steps=25
+).frames[0]
+```
+
+---
+
+## 📊 Recommended Training Schedule
+
+### Phase 1: Initial Training (Steps 0-500)
+- **Purpose:** Learn basic style features
+- **LR:** 1e-4
+- **Check:** Every 100 steps
+
+### Phase 2: Refinement (Steps 500-1000)
+- **Purpose:** Fine-tune details
+- **LR:** 5e-5 (reduce by half)
+- **Check:** Every 200 steps
+
+### Phase 3: Polish (Steps 1000-1500)
+- **Purpose:** Stabilize and finish
+- **LR:** 2e-5 (reduce again)
+- **Check:** Final model
+
+---
+
+## 🎨 Style-Specific Tips
+
+### For Halloween/Illustrated Style (Your Reference)
+
+**Dataset focus:**
+- Cartoon illustration aesthetics
+- Warm color palettes (orange, teal)
+- Clean vector-style art
+- Friendly character designs
+- Consistent line work
+
+**Prompt engineering:**
+```
+illustrated_halloween_style, warm colors, clean lines,
+cartoon aesthetic, digital art, friendly characters
+```
+
+**Training params:**
+- Network dim: 32-48
+- Steps: 1500-2000
+- Learning rate: 8e-5
+
+---
+
+## 🔧 Troubleshooting
+
+### Issue: Washed out colors
+**Solution:** Add `noise_offset = 0.05` to config
+
+### Issue: Style too weak
+**Solution:** Increase LoRA strength from 0.7 to 0.9-1.0
+
+### Issue: Style too strong (artifacts)
+**Solution:** Reduce network_dim or train for fewer steps
+
+### Issue: Inconsistent across frames
+**Solution:** Use AnimateDiff with longer context windows (16+)
+
+---
+
+## 📦 Export & Distribution
+
+### Final LoRA Structure
+
+```
+halloween_style_v1.safetensors    # Main LoRA file (50-150 MB)
+config.json                        # Training config
+sample_images/                     # Preview images
+  ├── sample_1.png
+  └── sample_2.png
+README.md                          # Usage instructions
+```
+
+### Usage Instructions Template
+
+```markdown
+# Halloween Illustrated Style LoRA
+
+## Installation
+Place `halloween_style_v1.safetensors` in:
+- ComfyUI: `models/loras/`
+- Auto1111: `models/Lora/`
+
+## Usage
+**Trigger word:** `illustrated_halloween_style`
+**Recommended weight:** 0.7-0.9
+
+**Example prompt:**
+```
+illustrated_halloween_style, children in costumes, 
+warm autumn colors, friendly atmosphere, digital art
+```
+```
+
+---
+
+## 🚀 Next Steps
+
+1. **Train your first LoRA** with the Halloween style
+2. **Test with AnimateDiff** for temporal consistency
+3. **Integrate into pipeline** using the provided code
+4. **Iterate:** Collect feedback and refine
+
+**Resources:**
+- [Kohya_ss Documentation](https://github.com/bmaltais/kohya_ss)
+- [LoRA Training Guide](https://rentry.org/lora_train)
+- [CivitAI](https://civitai.com) - Browse existing LoRAs
+
+---
+
+## 💡 Pro Tips
+
+1. **Use regularization images** to prevent overfitting
+2. **Test at multiple checkpoints** (not just the final one)
+3. **Version control** your training configs
+4. **Build a dataset library** for different styles
+5. **Combine LoRAs** for unique hybrid styles (e.g., Ghibli + Halloween)
+
+---
+
+**Questions?** Feel free to ask about specific training scenarios or troubleshooting!
